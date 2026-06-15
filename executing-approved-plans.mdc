@@ -1,0 +1,14 @@
+---
+description: Autonomous execution protocol for APPROVED implementation plans — work through the plan's §4.0 commit sequence test-first with a per-commit gate (build + unit tests + lint), push to the working branch, and mark the plan Completed when the acceptance checklist is done. Applies when executing a plan with Status: Approved.
+alwaysApply: true
+---
+
+# Executing Approved Implementation Plans
+
+When executing an APPROVED implementation plan (plan Status: Approved):
+
+- Work autonomously through the plan's §4.0 commit sequence; don't pause for confirmation between commits.
+- Per commit: make the change test-first, then run the repo's per-commit gate (build + unit tests + lint). Only when green: commit with a conventional message and push to the current working branch.
+- Never force-push, never push directly to main/master, never commit secrets. If a gate fails, stop and fix before continuing.
+- Stop and ask only when: the plan is still Draft/unapproved, a gate fails and the fix is unclear, the plan requires human review, or the work is destructive/out of scope.
+- When the last acceptance-checklist item is checked: mark the plan Completed and move it to docs/plans/completed/.

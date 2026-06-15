@@ -1,0 +1,177 @@
+---
+description: Disciplined per-commit workflow — verify build + tests green before staging, stage only relevant files, commit with `git commit -F /tmp/<slug>-commit-msg.txt` (write the body to a file, do NOT heredoc), cap the commit Shell call at `block_until_ms: 10000`, push per commit, and log plan deviations in the same commit. Use when about to run `git commit`, `git add`, or `git push`, when planning or executing a multi-commit sequence, or when finishing a logical chunk of work. Pair with the `commit-message-style` rule for the message body itself.
+alwaysApply: false
+---
+
+# Commit Workflow
+
+How to land a commit cleanly. This rule covers **how** to commit, not
+**whether** to — follow your repo/team commit policy and the system prompt's
+git-safety protocol (don't update git config, don't amend pushed commits, don't
+commit unless your policy authorizes it, etc.) for permission. The steps below
+add the project-discipline layer on top.
+
+## Guardrails (always apply)
+
+- **Green-before-commit is mandatory** — never commit or push on a red build or
+  failing tests (step 1 below).
+- Honour the hard safety rules: no `git config` changes, no force-push to
+  `main`/`master`, no amending an already-pushed commit, no skipping hooks —
+  all without explicit consent.
+- Don't commit obvious secrets (`.env`, credentials) — warn instead.
+- Defer to your commit policy on whether to ask before committing/pushing. If the
+  user says "don't commit" / "don't push" / "hold", that wins for that turn.
+
+## Per-commit checklist
+
+1. **Verify green BEFORE staging.**
+   Run the repo's build + test commands first
+   (`dotnet build` + `dotnet test`, `npm run build` + `npm test`,
+   `cargo build` + `cargo test`, etc.). Don't commit on red.
+   - If you introduced the red: fix or revert before staging.
+   - If the red is pre-existing: call it out in the chat, don't fold it
+     into your commit's responsibility.
+
+2. **Stage explicitly.**
+   `git add <path>` per file/folder you intend to ship. Avoid
+   `git add -A` / `git add .` unless the change genuinely spans the
+   whole working tree — they sweep in stray edits and break the
+   "one logical step per commit" invariant.
+
+3. **Compose the message** per the `commit-message-style` rule
+   (concise subject + a handful of bullets).
+
+4. **Commit with a message file (`-F`).**
+   Write the message body to `/tmp/<short-slug>-commit-msg.txt`
+   (use the Write tool, not heredoc), then:
+
+   ```bash
+   git commit -F /tmp/<short-slug>-commit-msg.txt
+   ```
+
+   This is the primary path: it sidesteps every shell-quoting +
+   sandbox-trailer-injection failure mode HEREDOCs hit on long
+   messages with em-dashes, arrows, backticks, brackets, etc., and
+   the file is preserved so you can re-run if needed.
+
+   Use HEREDOC only for short single-line messages (≤80 chars,
+   ASCII-only, no backticks). For anything multi-line, default to
+   `-F`.
+
+5. **Cap the commit `block_until_ms` at 10 000 ms.**
+   When invoking the Shell tool for `git commit` (any variant —
+   `-m`, `-F`, `--amend`, etc.), pass `block_until_ms: 10000`. A
+   healthy `git commit` returns in well under a second; anything
+   that hangs longer than ~10s is wedged (broken hook, stuck
+   stdin-prompt, mis-tokenised heredoc) and waiting longer
+   doesn't fix it — kill the process and switch to `-F`.
+
+6. **Verify the commit landed.**
+   `git status` clean. `git log -1 --format='%an %ae %s'` shows your
+   identity and the right subject.
+
+7. **Push per commit.**
+   `git push origin <current-branch>` (when your commit policy allows it).
+   Pushing per-commit keeps the remote MR/PR in sync with local state
+   and lets CI run; don't queue many local commits unless asked.
+
+## Multi-commit sequences
+
+If the work spans multiple commits (feature branch, refactor, plan
+execution):
+
+- **One logical step per commit.** Each commit ships independently:
+  build green, tests green, behaviour invariant preserved.
+- **Look for an in-repo plan first.** If
+  `docs/plans/active/<plan>.md` defines a `§4.0 Commit Sequence`
+  table, follow it row by row and don't reorder.
+- **Log plan deviations in the same commit that introduces them.**
+  If the implementation shape differs from the plan text (different
+  injection pattern, different LINQ syntax, different test naming,
+  any non-trivial choice the plan didn't anticipate), append a
+  `D-NN` row to the plan's `§9` decision log in the same commit.
+  Don't batch deviation logging to the end of the PR — by then the
+  reasoning has faded.
+
+## Sandbox quirks
+
+### `git commit` with HEREDOC hangs > 10s
+
+Cursor's Shell tool can inject extra args (e.g. a `--trailer
+"Co-authored-by: …"` flag) around the user-supplied command, which
+interacts badly with `-m "$(cat <<'EOF' … EOF)"` when the message
+contains shell-special unicode (em-dash `—`, arrows `→ ← ×`,
+backticks, square brackets, parentheses). The `cat` subshell can
+end up waiting on stdin that never comes, and the commit never
+returns.
+
+Symptoms: Shell call exceeds `block_until_ms`, eventually moves to
+background; `git log -1` shows the commit did **not** land; no
+`.git/index.lock` is present (so it's not a concurrent-git issue).
+
+Recovery:
+
+```bash
+# 1. Kill the stuck process (pid is in the terminal-file header)
+kill <pid> ; sleep 1 ; kill -9 <pid> 2>/dev/null
+# 2. Verify nothing is holding the index
+ls .git/index.lock 2>/dev/null   # should print nothing
+# 3. Re-commit with -F (see step 4 of the checklist above)
+git commit -F /tmp/<slug>-commit-msg.txt
+```
+
+The `-F` path is also the safer default — see step 4. HEREDOC is a
+fragile micro-optimisation; the message-file approach is what to use
+going forward.
+
+### `git commit` hangs on SSH passphrase prompt (signed commits)
+
+If the repo has `commit.gpgsign=true` + `gpg.format=ssh`, git asks the
+SSH agent to sign the commit object. The Cursor sandbox does **not**
+pass `SSH_AUTH_SOCK` through, so the agent's "use cached key" path
+fails and git falls back to prompting for the SSH key's passphrase
+on stdin. That prompt never gets answered, the commit hangs past
+the 10s cap, eventually times out with `error: Enter passphrase
+for "/Users/…/.ssh/id_ed25519": … incorrect passphrase` + `fatal:
+failed to write commit object`.
+
+Symptoms: `ssh-add -l` returns `Error connecting to agent: Operation
+not permitted` from inside the sandbox, but works from outside.
+`git config commit.gpgsign` returns `true`.
+
+Recovery: invoke the `Shell` tool with `required_permissions:
+["all"]` for the `git commit` (and subsequent `git push`) call —
+that bypasses the sandbox so `SSH_AUTH_SOCK` is reachable and the
+loaded key signs the commit transparently. Don't disable signing
+(`--no-gpg-sign`) without explicit user consent (system-prompt
+safety rule).
+
+### `git commit` fails with "unable to read config file" pointing at a `/var/folders/...` path
+
+The Cursor sandbox can remap `$HOME` to a tmp dir, so `git --global`
+config lookups go to a path that doesn't have your real config.
+Workaround for the current shell session:
+
+```bash
+export GIT_CONFIG_GLOBAL=/Users/<your-username>/.gitconfig
+git commit ...
+git push ...
+```
+
+Keep the export alive across subsequent git commands in the same
+shell. Do **not** `git config --global ...` to "fix" it — that
+writes to the sandbox temp dir, not your real config, and disappears
+when the sandbox tears down.
+
+## Don'ts
+
+- **Don't commit on a red build / failing tests** — the green gate is the
+  hard line.
+- **Don't amend a pushed commit** without explicit user consent
+  (requires force-push).
+- **Don't bundle unrelated changes** into one commit to "save time" —
+  split them; reviewers will thank you.
+- **Don't run `git config --global`** to fix sandbox quirks.
+  Use `GIT_CONFIG_GLOBAL` instead.
+- **Don't skip hooks** (`--no-verify`, `--no-gpg-sign`) without
+  explicit consent.

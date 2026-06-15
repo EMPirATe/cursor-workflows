@@ -1,0 +1,109 @@
+---
+description: Sync a repo's in-repo plan and tech-debt lifecycle to Jira via the Atlassian MCP. Use before brainstorming a new feature/plan (Phase 0 - validate a Jira ticket, create + push a branch, record the key), when a plan moves from docs/plans/active/ to completed/ (Phase 2 - create one linked Jira Task per tech-debt item and post a plain-language progress comment), or on demand ("sync TD-NNN now"). Only acts in repos with docs/plans/ and tech-debt-tracker.md.
+alwaysApply: false
+---
+
+# Jira Plan Sync
+
+Keeps Jira in sync with a repo's plan / tech-debt lifecycle. It is **idempotent**, **self-scoping**, and **degrades gracefully** when the Atlassian MCP is unavailable.
+
+> Requires the `atlassian` MCP server. If it isn't configured, this rule no-ops (or prints a dry-run preview) — it never errors.
+
+## Preconditions (run every time)
+
+1. **Self-scope.** Proceed only if BOTH `paths.plansActive` (default `docs/plans/active/`) and `paths.techDebtTracker` (default `tech-debt-tracker.md`) exist in the repo. Otherwise do nothing and state the repo is out of scope.
+2. **Load config** (see [Config](#config)). If `enabled` is false, stop. If the relevant phase is disabled in `phases`, stop.
+3. **Check the MCP** (see [Atlassian MCP](#atlassian-mcp)). If the Jira tools are unavailable, do not error: report that Jira sync was skipped (MCP not configured). If the action would have written to Jira, print the dry-run preview instead.
+
+## Config
+
+Resolve config by deep-merging these layers (later overrides earlier):
+
+1. Built-in defaults (the `jiraPlanSync` block below).
+2. `~/.cursor/dev-toolkit.json` (per-user)
+3. `<repo-root>/.cursor/dev-toolkit.json` (per-repo, committed — the team override)
+
+Read the `jiraPlanSync` object from each layer. Expand `${VAR}` tokens found in string values using environment variables. **Never read secrets from these files** — connection/auth lives in the MCP config.
+
+Resolve `jira.cloudId`: use the configured value if set; otherwise call `getAccessibleAtlassianResources` and use the single accessible site. If several are returned, ask the user which to use.
+
+### Default config
+
+```json
+{
+  "jiraPlanSync": {
+    "enabled": true,
+    "dryRun": false,
+    "phases": { "phase0": true, "phase2": true, "onDemand": true },
+    "jira": {
+      "cloudId": null,
+      "projectKey": null,
+      "techDebtIssueType": "Task",
+      "linkType": "Relates"
+    },
+    "branch": { "namingTemplate": "{type}/{jiraKey}-{slug}", "autoPush": true },
+    "paths": {
+      "plansActive": "docs/plans/active/",
+      "plansCompleted": "docs/plans/completed/",
+      "techDebtTracker": "tech-debt-tracker.md"
+    },
+    "idempotency": {
+      "jiraColumnName": "Jira",
+      "commentMarkerPrefix": "<!-- jira-plan-sync:"
+    },
+    "comment": { "audience": "non-technical", "template": null }
+  }
+}
+```
+
+## Atlassian MCP
+
+Server `atlassian`. Required tools: `getAccessibleAtlassianResources`, `getJiraIssue`, `createJiraIssue`, `createIssueLink`, `getIssueLinkTypes`, `addCommentToJiraIssue`, `searchJiraIssuesUsingJql`. If these are not present, treat the MCP as unavailable (graceful degrade above). Every call requires `cloudId`.
+
+## Phase 0 — before a new feature/plan
+
+1. Ask the user for the Jira key (e.g. `PROJ-123`) this plan delivers. If none exists, offer to create one with `createJiraIssue` (confirm project + issue type first).
+2. Validate it with `getJiraIssue` (`cloudId`, `issueIdOrKey`). If it is missing or inaccessible, stop and report.
+3. Derive a branch name from `branch.namingTemplate` (default `{type}/{jiraKey}-{slug}`): `type` from the work (`feat`/`fix`/`chore`), `jiraKey` the validated key, `slug` a kebab-case summary.
+4. Create and (if `branch.autoPush`) push the branch. Never force-push and never push to `main`/`master`:
+
+```bash
+git checkout -b <branch>
+git push -u origin <branch>
+```
+
+5. Record the key in the plan header (e.g. a `Jira: PROJ-123` field in the plan's frontmatter/title block).
+
+## Phase 2 — plan active/ -> completed/
+
+Trigger: a plan file is being (or has just been) moved from `paths.plansActive` to `paths.plansCompleted`.
+
+1. Read the moved plan and its tech-debt items from `paths.techDebtTracker`. The **parent ticket** is the key recorded in the plan header during Phase 0.
+2. For EACH tech-debt item that does NOT already hold a key in the tracker's `idempotency.jiraColumnName` column (default `Jira`):
+   - `createJiraIssue` — `cloudId`; `projectKey` from `jira.projectKey`, else the parent's project; `issueTypeName` = `jira.techDebtIssueType` (default `Task`); `summary` + `description` from the item; `contentFormat: "markdown"`.
+   - `createIssueLink` — link the new issue to the parent using `jira.linkType` (default `Relates`; confirm valid names via `getIssueLinkTypes`).
+   - Write the new key back into the tracker's `Jira` column for that row (the idempotency record).
+3. Post ONE plain-language progress comment on the parent ticket with `addCommentToJiraIssue` (see [Comment](#comment)).
+
+If `dryRun` is true, perform steps 2–3 as a preview — list what would be created/linked/commented — without calling any write tool.
+
+## On-demand — "sync TD-NNN now"
+
+Run the Phase 2 flow scoped to the single tech-debt item `TD-NNN` (or the plan/ticket the user names).
+
+## Idempotency
+
+- A tech-debt item is "already synced" if its `Jira` column holds a key — skip it. Optionally confirm with `searchJiraIssuesUsingJql` before creating (e.g. match summary + parent link).
+- The progress comment carries a hidden marker built from `idempotency.commentMarkerPrefix` + the plan id. Before posting, scan the parent's comments for that marker. If found, update that comment (pass its `commentId` to `addCommentToJiraIssue`) instead of adding a duplicate.
+
+## Comment
+
+Write for `comment.audience` (default `non-technical`): what shipped, what follow-ups were logged, no jargon. If `comment.template` is set, use it with placeholders `{planTitle}`, `{shippedSummary}`, `{techDebtCount}`, `{techDebtKeys}`. Always append the marker line on its own line:
+
+```text
+<!-- jira-plan-sync:{planId} -->
+```
+
+Default template:
+
+> **{planTitle} is done.** We also logged {techDebtCount} follow-up improvement(s) to tackle later: {techDebtKeys}. They're tracked and linked to this ticket — no action needed.

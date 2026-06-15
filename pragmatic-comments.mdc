@@ -1,0 +1,8 @@
+---
+description: Keep code comments pragmatic and short — comment only non-obvious intent, constraints, or trade-offs, never narrate what the code already says, and keep no history/ticket IDs in source. Applies whenever writing or editing comments, docstrings, or doc summaries.
+alwaysApply: true
+---
+
+# Pragmatic Comments
+
+Keep code comments pragmatic and short: comment only non-obvious intent, constraints, or trade-offs — never narrate what the code already says, and keep no history/ticket IDs in source. One or two lines, not an essay.

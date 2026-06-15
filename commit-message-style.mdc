@@ -1,0 +1,54 @@
+---
+description: Compose concise git commit messages — imperative subject plus a small bullet body, no walls of text. Use when about to run `git commit`, drafting a commit subject, writing a commit body, generating a message for staged changes, or amending a commit message.
+alwaysApply: false
+---
+
+# Commit Message Style
+
+Keep commit messages tight. The diff and the PR description carry the detail;
+the commit message is the index, not the encyclopedia.
+
+## Shape
+
+```
+<type>(<scope>): <imperative subject, ≤72 chars>
+
+- key change 1
+- key change 2
+- key change 3
+```
+
+- **Subject:** one line, imperative mood (`add`, `fix`, `replace` — not `added`,
+  `fixes`). Scope optional but useful when the repo has a convention
+  (e.g. `feat(mcp):`, `chore(deps):`, `docs(plan):`).
+- **Body:** 3–7 bullets. Each one line, each a real change or its motivation.
+  Bullets, not paragraphs.
+- **Omit:**
+  - verification logs ("CI shows tests green"; don't re-narrate)
+  - "References:" footers — PR description's job
+  - decision-log style narratives — the in-repo decision log carries that
+  - step-by-step "first I did X, then Y" play-by-play
+
+## Good example
+
+```
+feat(mcp): pattern-clustering handler with TDD coverage
+
+- New feature folder with Query/Response/Handler/Validator + slice extractor
+- Handler aggregates failures via LINQ GROUP BY, no raw SQL
+- 30 unit tests cover clustering, severity filter, paging, slicing, pattern-ID stability
+- D-07 in mcp-server-v1 plan logs the sharded-DbContext + nav-join deviations
+```
+
+## Anti-pattern (wall of text)
+
+Don't write a 60-line body restating the diff, narrating verification steps,
+re-listing every new file, or cross-referencing every plan section. If the
+reader needs that, point them at the plan / decision log / PR description
+in *one* link.
+
+## When to break the rules
+
+A breaking change, a security fix, or a non-obvious workaround can justify a
+longer body — but default tight, expand only when the change genuinely needs
+the prose.

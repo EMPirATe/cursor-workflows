@@ -1,0 +1,50 @@
+---
+description: Run all Docker and docker compose commands outside the sandbox with full permissions, and honor a repo's documented Docker workflow instead of substituting a non-Docker workaround. Use whenever running docker, docker compose, docker-compose, building images, running container-based integration/e2e tests, or when a command reports Docker unavailable / cannot connect to the daemon.
+alwaysApply: false
+---
+
+# Docker Outside the Sandbox
+
+The Cursor command sandbox blocks the Docker daemon socket and container networking.
+Any `docker` / `docker compose` command run sandboxed will fail or falsely report
+Docker missing (e.g. `Cannot connect to the Docker daemon`, `docker: NOT available`).
+A sandboxed result is **not** evidence that Docker is unavailable.
+
+## Rule 1 — always run Docker with full permissions (strict)
+
+Every Docker invocation — including availability checks (`docker info`, `docker ps`),
+builds, `docker compose up/build/run`, and cleanup — MUST run with
+`required_permissions: ["all"]` (non-sandbox).
+
+- Never conclude "Docker isn't available" from a sandboxed run. If a check fails,
+  re-run it with `required_permissions: ["all"]` before concluding anything.
+- Long-lived stacks: background the command (`block_until_ms: 0`) and poll, but still
+  with `required_permissions: ["all"]`.
+
+```
+Shell:
+  command: docker compose -f Docker/docker-compose.yml -f Docker/docker-compose.inttests.yml up --build --exit-code-from integrationtests
+  required_permissions: ["all"]
+```
+
+## Rule 2 — honor the repo's documented Docker workflow (strict)
+
+If the repo's `AGENTS.md`, docs, plan, or `docker-compose*.yml` direct you to use
+Docker (e.g. "run integration tests via docker compose"), **use Docker**. Do not
+substitute a non-Docker workaround — running the service via `dotnet run` / `npm run`
+/ `node` and hitting it directly, mocking the stack, or skipping the suite — just
+because the sandbox blocked Docker or the flow is slow.
+
+- The documented Docker flow is the contract: it exercises real container networking,
+  service dependencies, and the actual entrypoint. A local substitute does not prove
+  the same thing.
+- If Docker genuinely fails **after** a non-sandbox attempt (daemon down, missing
+  secrets/env, image pull denied), STOP and report the exact failure and ask the user
+  — do not silently fall back to a workaround and claim the work is verified.
+
+## Checklist before claiming a Docker step done
+
+- [ ] Ran the Docker command with `required_permissions: ["all"]`
+- [ ] Used the command the repo's docs/compose files prescribe (not a substitute)
+- [ ] Captured the real exit code / `Failed: 0` line as evidence
+- [ ] If it could not run, reported the failure instead of working around it
